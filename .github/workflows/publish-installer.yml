@@ -2,6 +2,7 @@ name: Publicar instalador del POS
 
 on:
   push:
+    branches: [main]
     paths:
       - 'releases/*.json'
 
@@ -14,57 +15,53 @@ concurrency:
 
 jobs:
   publish:
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Preparar archivos verificados
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+
+      - name: Reconstruir y verificar el paquete compilado
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_REPOSITORY: ${{ github.repository }}
-        run: |
-          python3 - <<'PY'
-          import concurrent.futures, hashlib, json, os, pathlib, re, urllib.request
-          manifests = sorted(pathlib.Path("releases").glob("*.json"))
-          manifest = json.loads(manifests[-1].read_text())
-          assert re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+-staging", manifest["tag"])
-          expected = {"FAMA-POS-Staging-Setup.exe", "Manual-FAMA-POS-Cajero.pdf", "checksums.sha256"}
-          assert {asset["name"] for asset in manifest["assets"]} == expected
-          destination = pathlib.Path("verified-assets")
-          destination.mkdir(exist_ok=True)
-          repository = os.environ["RELEASE_REPOSITORY"]
-          assert repository == "Sodiux-Soluciones/pos-fama-downloads"
-          def download(sha):
-              assert re.fullmatch(r"[a-f0-9]{40}", sha)
-              request = urllib.request.Request(
-                  f"https://api.github.com/repos/{repository}/git/blobs/{sha}",
-                  headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"], "Accept": "application/vnd.github.raw+json", "User-Agent": "FAMA-download-release"})
-              with urllib.request.urlopen(request, timeout=120) as response:
-                  return response.read()
-          for asset in manifest["assets"]:
-              assert re.fullmatch(r"[a-f0-9]{64}", asset["sha256"])
-              with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-                  with (destination / asset["name"]).open("wb") as output:
-                      for chunk in pool.map(download, asset["blobs"]):
-                          output.write(chunk)
-              file = destination / asset["name"]
-              assert file.stat().st_size == asset["size"], asset["name"]
-              assert hashlib.sha256(file.read_bytes()).hexdigest() == asset["sha256"], asset["name"]
-              print("Verificado:", asset["name"], asset["size"], "bytes")
-          pathlib.Path("release-notes.md").write_text(manifest["notes"])
-          with open(os.environ["GITHUB_ENV"], "a") as output:
-              output.write("RELEASE_TAG=" + manifest["tag"] + "\n")
-          PY
-          cd verified-assets
-          sha256sum --check checksums.sha256
+        run: python scripts/assemble-installer.py
 
-      - name: Publicar versión completa
+      - name: Probar inicio, interfaz y almacenamiento con un perfil vacío
+        shell: pwsh
+        run: |
+          $profile = Join-Path $env:RUNNER_TEMP "fama-release-smoke"
+          New-Item -ItemType Directory -Path $profile -Force | Out-Null
+          $process = Start-Process -FilePath "$pwd/prepackaged/FAMA POS Staging.exe" -ArgumentList @("--smoke-test", "--user-data-dir=$profile") -Wait -PassThru -RedirectStandardOutput smoke.log -RedirectStandardError smoke.err
+          Get-Content smoke.log
+          if ($process.ExitCode -ne 0) { Get-Content smoke.err; throw "El POS no inició correctamente." }
+
+      - name: Generar instalador NSIS para Windows x64
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npx --yes electron-builder@26.18.0 --win nsis --prepackaged prepackaged --config installer-builder.json --publish never
+
+      - name: Verificar los archivos de descarga
+        shell: pwsh
+        run: |
+          $names = @("FAMA-POS-Staging-Setup.exe", "Manual-FAMA-POS-Cajero.pdf")
+          $lines = foreach ($name in $names) {
+            $hash = (Get-FileHash -LiteralPath "release-assets/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $name"
+          }
+          [System.IO.File]::WriteAllLines("$pwd/release-assets/checksums.sha256", $lines, [System.Text.UTF8Encoding]::new($false))
+
+      - name: Publicar instalador y manual juntos
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          set -euo pipefail
           if ! gh release view "$RELEASE_TAG" --json isDraft > release-state.json 2>/dev/null; then
             gh release create "$RELEASE_TAG" --draft --title "FAMA POS ${RELEASE_TAG#v}" --notes-file release-notes.md
           fi
-          gh release upload "$RELEASE_TAG" verified-assets/FAMA-POS-Staging-Setup.exe verified-assets/Manual-FAMA-POS-Cajero.pdf verified-assets/checksums.sha256 --clobber
+          gh release upload "$RELEASE_TAG" release-assets/FAMA-POS-Staging-Setup.exe release-assets/Manual-FAMA-POS-Cajero.pdf release-assets/checksums.sha256 --clobber
           gh release edit "$RELEASE_TAG" --draft=false --latest
