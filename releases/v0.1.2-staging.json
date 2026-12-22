@@ -1,0 +1,27 @@
+{
+  "tag": "v0.1.2-staging",
+  "version": "0.1.2",
+  "assets": [
+    {
+      "name": "compiled-installer-bundle.zip",
+      "blobs": [
+        "0c7a6099386b6b602c56694154d24de8c200d190",
+        "cb58b40542408d5913f2dc8ef879858b27f1170e",
+        "ec0d8d24e40154464e75b51478129144a71f338f"
+      ],
+      "size": 695299,
+      "sha256": "0630a4b677a28a0dd2fde7580965d214e4e096f56a361182ec888f86ac39d707"
+    },
+    {
+      "name": "Manual-FAMA-POS-Cajero.pdf",
+      "blobs": [
+        "c847e86d1a36fc82c90647f97f6507353811dc12"
+      ],
+      "size": 52973,
+      "sha256": "7039091124f8657eea245446c39149f543d157858c5e1ae758ae748f3a7d6fe3"
+    }
+  ],
+  "source_commit": "5fb06d1aad9422ee0bf120867ebac4aaf6c5649b",
+  "erp_staging_commit": "29a88a04cd9f3214e0311ec0853f516f8b5341d5",
+  "notes": "Actualización del POS FAMA para Windows conectado al ERP de staging.\n\nIncluye compras y ventas, cruces entre divisas, manejo de efectivo y vuelto, operación sin conexión con sincronización, controles de préstamos y abonos, cierre supervisado, mejoras de interfaz y manual actualizado.\n\nInstala FAMA-POS-Staging-Setup.exe. La instalación conserva el perfil de staging; sincroniza los envíos pendientes antes de actualizar. Las cuentas y contraseñas las entrega el administrador.\n\nValidación: 399 pruebas del POS, 412 pruebas del ERP, simulaciones de dos cajeros simultáneos, reinicio sin conexión y cierre con comprobante. El ejecutable se comprueba con un perfil nuevo antes de publicar."
+}
