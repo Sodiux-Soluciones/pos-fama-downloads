@@ -1,0 +1,70 @@
+name: Publicar instalador del POS
+
+on:
+  push:
+    paths:
+      - 'releases/*.json'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pos-download-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Preparar archivos verificados
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_REPOSITORY: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import concurrent.futures, hashlib, json, os, pathlib, re, urllib.request
+          manifests = sorted(pathlib.Path("releases").glob("*.json"))
+          manifest = json.loads(manifests[-1].read_text())
+          assert re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+-staging", manifest["tag"])
+          expected = {"FAMA-POS-Staging-Setup.exe", "Manual-FAMA-POS-Cajero.pdf", "checksums.sha256"}
+          assert {asset["name"] for asset in manifest["assets"]} == expected
+          destination = pathlib.Path("verified-assets")
+          destination.mkdir(exist_ok=True)
+          repository = os.environ["RELEASE_REPOSITORY"]
+          assert repository == "Sodiux-Soluciones/pos-fama-downloads"
+          def download(sha):
+              assert re.fullmatch(r"[a-f0-9]{40}", sha)
+              request = urllib.request.Request(
+                  f"https://api.github.com/repos/{repository}/git/blobs/{sha}",
+                  headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"], "Accept": "application/vnd.github.raw+json", "User-Agent": "FAMA-download-release"})
+              with urllib.request.urlopen(request, timeout=120) as response:
+                  return response.read()
+          for asset in manifest["assets"]:
+              assert re.fullmatch(r"[a-f0-9]{64}", asset["sha256"])
+              with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+                  with (destination / asset["name"]).open("wb") as output:
+                      for chunk in pool.map(download, asset["blobs"]):
+                          output.write(chunk)
+              file = destination / asset["name"]
+              assert file.stat().st_size == asset["size"], asset["name"]
+              assert hashlib.sha256(file.read_bytes()).hexdigest() == asset["sha256"], asset["name"]
+              print("Verificado:", asset["name"], asset["size"], "bytes")
+          pathlib.Path("release-notes.md").write_text(manifest["notes"])
+          with open(os.environ["GITHUB_ENV"], "a") as output:
+              output.write("RELEASE_TAG=" + manifest["tag"] + "\n")
+          PY
+          cd verified-assets
+          sha256sum --check checksums.sha256
+
+      - name: Publicar versión completa
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if ! gh release view "$RELEASE_TAG" --json isDraft > release-state.json 2>/dev/null; then
+            gh release create "$RELEASE_TAG" --draft --title "FAMA POS ${RELEASE_TAG#v}" --notes-file release-notes.md
+          fi
+          gh release upload "$RELEASE_TAG" verified-assets/FAMA-POS-Staging-Setup.exe verified-assets/Manual-FAMA-POS-Cajero.pdf verified-assets/checksums.sha256 --clobber
+          gh release edit "$RELEASE_TAG" --draft=false --latest
